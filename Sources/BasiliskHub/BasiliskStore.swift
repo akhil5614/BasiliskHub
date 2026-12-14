@@ -10,6 +10,7 @@ enum LightingZone: UInt8, CaseIterable, Identifiable {
     case all = 0xFF
     case logo = 0x04
     case scrollWheel = 0x01
+    case underglow = 0x05
     case leftStrip = 0x11
     case rightStrip = 0x10
 
@@ -20,6 +21,7 @@ enum LightingZone: UInt8, CaseIterable, Identifiable {
         case .all: return "All"
         case .logo: return "Logo"
         case .scrollWheel: return "Wheel"
+        case .underglow: return "Underglow"
         case .leftStrip: return "Left"
         case .rightStrip: return "Right"
         }
@@ -80,6 +82,36 @@ enum LightingMode: Int, CaseIterable, Identifiable {
     }
 }
 
+struct RazerDeviceSummary: Identifiable, Equatable {
+    let id: UInt16
+    let name: String
+    let connectionType: RazerConnectionType
+    let maxDpi: Int
+    let maxPollRate: Int
+    let capabilities: UInt32
+
+    var connectionLabel: String {
+        switch connectionType {
+        case RAZER_CONN_WIRED: return "Wired"
+        case RAZER_CONN_WIRELESS: return "Wireless"
+        default: return "USB"
+        }
+    }
+
+    init(cInfo: RazerDeviceInfo) {
+        self.id = cInfo.product_id
+        self.connectionType = cInfo.connection_type
+        self.maxDpi = max(1000, Int(cInfo.max_dpi))
+        self.maxPollRate = max(1000, Int(cInfo.max_poll_rate))
+        self.capabilities = cInfo.capabilities
+        var nameCopy = cInfo.name
+        self.name = withUnsafeBytes(of: &nameCopy) { rawBuf in
+            let bytes = rawBuf.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+}
+
 struct RGBColor: Codable, Equatable {
     var r: UInt8
     var g: UInt8
@@ -105,8 +137,16 @@ struct RGBColor: Codable, Equatable {
 
 @MainActor
 final class BasiliskStore: ObservableObject {
-    // Hardware status
+    // Hardware identity & capabilities (dynamically populated from C catalog / USB descriptor)
     @Published var connected: Bool = false
+    @Published var deviceName: String = "No Razer Mouse"
+    @Published var productId: UInt16 = 0
+    @Published var maxDpi: Int = 20000
+    @Published var maxPollRate: Int = 1000
+    @Published var capabilities: UInt32 = 0
+    @Published var availableDevices: [RazerDeviceSummary] = []
+
+    // Hardware status
     @Published var connectionType: RazerConnectionType = RAZER_CONN_NONE
     @Published var isSleepingOrUnavailable: Bool = false
     @Published var batteryPercent: Int = -1
@@ -138,7 +178,7 @@ final class BasiliskStore: ObservableObject {
     @Published var lowBatteryThreshold: Int = 15
     @Published var autoDimOnLowBattery: Bool = true
 
-    // Feel & Buttons (LinearMouse replacement)
+    // Feel & Buttons (LinearMouse replacement — works with ANY mouse)
     @Published var reverseVerticalScroll: Bool = true
     @Published var reverseHorizontalScroll: Bool = false
     @Published var scrollLines: Int = 3
@@ -153,6 +193,8 @@ final class BasiliskStore: ObservableObject {
     @Published var showBatteryInMenuBar: Bool = true
     @Published var showDpiHudToast: Bool = false
     @Published var launchAtLogin: Bool = false
+
+    let catalogModelCount: Int = Int(razer_catalog_count())
 
     private let usbQueue = DispatchQueue(label: "com.basiliskhub.usb", qos: .utility)
     private var pollTimer: Timer?
@@ -197,19 +239,74 @@ final class BasiliskStore: ObservableObject {
         if let port = notifyPort { IONotificationPortDestroy(port) }
     }
 
+    // MARK: - Dynamic Capabilities
+
+    var hasBattery: Bool { (capabilities & UInt32(RAZER_CAP_BATTERY)) != 0 }
+    var hasCharging: Bool { (capabilities & UInt32(RAZER_CAP_CHARGING)) != 0 }
+    var hasIdleTime: Bool { (capabilities & UInt32(RAZER_CAP_IDLE_TIME)) != 0 }
+    var hasLowBatteryThreshold: Bool { (capabilities & UInt32(RAZER_CAP_LOW_BATT)) != 0 }
+    var hasPowerControls: Bool { hasIdleTime || hasLowBatteryThreshold }
+    var hasDpiStages: Bool { (capabilities & UInt32(RAZER_CAP_DPI_STAGES)) != 0 }
+    var hasPollV2: Bool { (capabilities & UInt32(RAZER_CAP_POLL_V2)) != 0 }
+    var hasWave: Bool { (capabilities & UInt32(RAZER_CAP_LED_WAVE)) != 0 }
+
+    var supportedLedZones: [LightingZone] {
+        var zones: [LightingZone] = []
+        if (capabilities & UInt32(RAZER_CAP_LED_LOGO)) != 0 { zones.append(.logo) }
+        if (capabilities & UInt32(RAZER_CAP_LED_SCROLL)) != 0 { zones.append(.scrollWheel) }
+        if (capabilities & UInt32(RAZER_CAP_LED_BACKLIGHT)) != 0 { zones.append(.underglow) }
+        if (capabilities & UInt32(RAZER_CAP_LED_LEFT)) != 0 { zones.append(.leftStrip) }
+        if (capabilities & UInt32(RAZER_CAP_LED_RIGHT)) != 0 { zones.append(.rightStrip) }
+        if zones.count >= 2 {
+            zones.insert(.all, at: 0)
+        }
+        return zones
+    }
+
+    var hasLighting: Bool { !supportedLedZones.isEmpty }
+
+    var supportedLightingModes: [LightingMode] {
+        hasWave ? LightingMode.allCases : LightingMode.allCases.filter { $0 != .wave }
+    }
+
+    var supportedPollingRates: [Int] {
+        if hasPollV2 {
+            return [125, 500, 1000, 2000, 4000, 8000].filter { $0 <= maxPollRate }
+        }
+        return [125, 500, 1000]
+    }
+
+    var displayHeaderTitle: String {
+        connected ? deviceName : "Standard Mouse Mode"
+    }
+
+    var formattedUsbId: String {
+        guard connected, productId != 0 else { return "—" }
+        return String(format: "1532:%04X", productId)
+    }
+
     var connectionBadgeText: String {
-        if !connected { return "Disconnected" }
+        if !connected { return "Generic macOS Mouse · Feel active" }
         if isSleepingOrUnavailable { return "Wireless · Asleep" }
         switch connectionType {
         case RAZER_CONN_WIRED: return "Wired USB"
-        case RAZER_CONN_WIRELESS: return "2.4 GHz Dongle"
+        case RAZER_CONN_WIRELESS: return "2.4 GHz Wireless"
         default: return "Disconnected"
         }
     }
 
     var menuBarBatteryTitle: String {
-        guard showBatteryInMenuBar, connected, batteryPercent >= 0 else { return "" }
+        guard showBatteryInMenuBar, connected, hasBattery, batteryPercent >= 0 else { return "" }
         return "\(batteryPercent)%"
+    }
+
+    // MARK: - Device Selection
+
+    func selectDevice(pid: UInt16) {
+        usbQueue.async {
+            razer_set_preferred_pid(pid)
+        }
+        refreshFullState()
     }
 
     // MARK: - Persistence
@@ -333,7 +430,7 @@ final class BasiliskStore: ObservableObject {
     func setPopoverVisible(_ visible: Bool) {
         isPopoverOpen = visible
         updateLiveDpiTimer()
-        if visible {
+        if visible && connected {
             refreshDPIFast(showToastOnChange: false)
         }
     }
@@ -384,7 +481,6 @@ final class BasiliskStore: ObservableObject {
     }
 
     func refreshDPIFast(showToastOnChange: Bool) {
-        // Avoid fighting the user while dragging sliders or immediately after an in-app write
         if Date().timeIntervalSince(lastLocalDpiWrite) < 0.9 || dpiPollInFlight {
             return
         }
@@ -414,7 +510,6 @@ final class BasiliskStore: ObservableObject {
                         self.dpiStages = parsed
                     }
                     let reportedStage = min(Int(active), Int(count) - 1)
-                    // Ensure activeStage matches actual live DPI if hardware reports it
                     if self.dpiStages[reportedStage] == newX {
                         self.activeStage = reportedStage
                     } else if let idx = self.dpiStages.prefix(Int(count)).firstIndex(of: newX) {
@@ -450,7 +545,7 @@ final class BasiliskStore: ObservableObject {
                 }
             }
         }
-        timer.tolerance = 10.0 // Allow macOS timer coalescing for lower power usage
+        timer.tolerance = 10.0
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
     }
@@ -499,29 +594,65 @@ final class BasiliskStore: ObservableObject {
     func refreshFullState() {
         isBusy = true
         usbQueue.async { [weak self] in
+            var devList = Array(repeating: RazerDeviceInfo(), count: 8)
+            let devCount = devList.withUnsafeMutableBufferPointer { buf in
+                razer_list_devices(buf.baseAddress, Int32(buf.count))
+            }
+            let summaries = (0..<Int(max(0, devCount))).map { RazerDeviceSummary(cInfo: devList[$0]) }
+
             var st = RazerDeviceState()
             let ok = razer_read_state(&st)
+            let activeSummary = st.connected ? RazerDeviceSummary(cInfo: st.info) : nil
+
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isBusy = false
-                if !ok || !st.connected {
+                self.availableDevices = summaries
+
+                guard ok, st.connected, let summary = activeSummary else {
                     self.connected = false
+                    self.deviceName = "No Razer Mouse"
+                    self.productId = 0
+                    self.capabilities = 0
                     self.connectionType = RAZER_CONN_NONE
                     self.batteryPercent = -1
                     self.isCharging = false
+                    self.firmwareVersion = "—"
                     self.isSleepingOrUnavailable = false
                     return
                 }
+
                 self.connected = true
-                self.connectionType = st.connection_type
+                self.deviceName = summary.name
+                self.productId = summary.id
+                self.maxDpi = summary.maxDpi
+                self.maxPollRate = summary.maxPollRate
+                self.capabilities = summary.capabilities
+                self.connectionType = summary.connectionType
                 self.batteryPercent = Int(st.battery_percent)
                 self.isCharging = st.is_charging
-                self.isSleepingOrUnavailable = (st.battery_percent < 0 && st.dpi_x == 0)
+                self.isSleepingOrUnavailable = (
+                    st.dpi_x == 0 &&
+                    (self.hasBattery ? st.battery_percent < 0 : (st.fw_major == 0 && st.fw_minor == 0))
+                )
+
+                // Reconcile selected LED zone & effect with newly detected mouse capabilities
+                let zones = self.supportedLedZones
+                if !zones.isEmpty && !zones.contains(self.selectedZone) {
+                    self.selectedZone = zones[0]
+                }
+                if !self.hasWave && self.lightingMode == .wave {
+                    self.lightingMode = .spectrum
+                }
 
                 if st.fw_major > 0 || st.fw_minor > 0 {
                     self.firmwareVersion = "v\(st.fw_major).\(String(format: "%02d", st.fw_minor))"
+                } else {
+                    self.firmwareVersion = "—"
                 }
-                if st.dpi_x >= 100 && st.dpi_x <= 20000 {
+
+                let upperDpi = max(self.maxDpi, 35000)
+                if st.dpi_x >= 100 && Int(st.dpi_x) <= upperDpi {
                     self.dpiX = Int(st.dpi_x)
                     self.dpiY = Int(st.dpi_y >= 100 ? st.dpi_y : st.dpi_x)
                     self.linkXY = (self.dpiX == self.dpiY)
@@ -535,7 +666,8 @@ final class BasiliskStore: ObservableObject {
                         self.dpiStages = arr.map { $0 >= 100 ? $0 : 1600 }
                     }
                 }
-                if st.polling_rate == 125 || st.polling_rate == 500 || st.polling_rate == 1000 {
+                let validRates = [125, 500, 1000, 2000, 4000, 8000]
+                if validRates.contains(Int(st.polling_rate)) {
                     self.pollingRate = Int(st.polling_rate)
                 }
                 if st.idle_seconds >= 60 && st.idle_seconds <= 900 {
@@ -555,10 +687,17 @@ final class BasiliskStore: ObservableObject {
         switch selectedZone {
         case .scrollWheel: return Int(st.brightness_scroll)
         case .logo: return Int(st.brightness_logo)
+        case .underglow: return Int(st.brightness_backlight)
         case .leftStrip: return Int(st.brightness_left)
         case .rightStrip: return Int(st.brightness_right)
         case .all:
-            let vals = [Int(st.brightness_logo), Int(st.brightness_scroll), Int(st.brightness_left), Int(st.brightness_right)].filter { $0 >= 0 }
+            let vals = [
+                Int(st.brightness_logo),
+                Int(st.brightness_scroll),
+                Int(st.brightness_backlight),
+                Int(st.brightness_left),
+                Int(st.brightness_right)
+            ].filter { $0 >= 0 }
             return vals.first ?? -1
         }
     }
@@ -576,8 +715,12 @@ final class BasiliskStore: ObservableObject {
                     self.connectionType = RAZER_CONN_NONE
                     self.batteryPercent = -1
                     self.isCharging = false
+                    self.isSleepingOrUnavailable = false
                 } else {
-                    self.connected = true
+                    if !self.connected {
+                        self.refreshFullState()
+                        return
+                    }
                     self.connectionType = conn
                     self.isSleepingOrUnavailable = !ok
                     if ok {
@@ -591,7 +734,7 @@ final class BasiliskStore: ObservableObject {
     }
 
     private func checkAutoLowBatteryDim() {
-        guard autoDimOnLowBattery, connected, !isCharging, batteryPercent > 0 else {
+        guard autoDimOnLowBattery, connected, hasBattery, hasLighting, !isCharging, batteryPercent > 0 else {
             if isCharging || batteryPercent > lowBatteryThreshold {
                 lowBattDimApplied = false
             }
@@ -609,8 +752,9 @@ final class BasiliskStore: ObservableObject {
 
     func applyDPI() {
         lastLocalDpiWrite = Date()
-        let x = UInt16(max(100, min(20000, dpiX)))
-        let y = UInt16(max(100, min(20000, linkXY ? dpiX : dpiY)))
+        let limit = max(1000, maxDpi)
+        let x = UInt16(max(100, min(limit, dpiX)))
+        let y = UInt16(max(100, min(limit, linkXY ? dpiX : dpiY)))
         if activeStage < dpiStages.count {
             dpiStages[activeStage] = Int(x)
         }
@@ -630,7 +774,7 @@ final class BasiliskStore: ObservableObject {
         guard index >= 0 && index < stageCount else { return }
         lastLocalDpiWrite = Date()
         activeStage = index
-        let target = dpiStages[index]
+        let target = min(max(100, dpiStages[index]), max(1000, maxDpi))
         dpiX = target
         if linkXY { dpiY = target }
         saveDPIStagesToHardware()
@@ -638,9 +782,10 @@ final class BasiliskStore: ObservableObject {
 
     func saveDPIStagesToHardware() {
         lastLocalDpiWrite = Date()
+        let limit = max(1000, maxDpi)
         let count = UInt8(max(1, min(5, stageCount)))
         let active = UInt8(max(0, min(Int(count) - 1, activeStage)))
-        let xs = (0..<5).map { UInt16(max(100, min(20000, dpiStages[$0]))) }
+        let xs = (0..<5).map { UInt16(max(100, min(limit, dpiStages[$0]))) }
         let ys = xs
         usbQueue.async { [weak self] in
             let ok = xs.withUnsafeBufferPointer { xBuf in

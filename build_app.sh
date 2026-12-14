@@ -2,17 +2,28 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_OUT="/Applications/BasiliskHub.app"
+APP_OUT="${APP_OUT:-/Applications/BasiliskHub.app}"
 cd "$ROOT"
 
-echo "==> Building BasiliskHub (Release)..."
-swift build -c release
+echo "==> Building BasiliskHub (Universal Release: arm64 + x86_64)..."
+if swift build -c release --triple arm64-apple-macosx13.0 && swift build -c release --triple x86_64-apple-macosx13.0; then
+  ARM_BIN="$ROOT/.build/arm64-apple-macosx/release/BasiliskHub"
+  X86_BIN="$ROOT/.build/x86_64-apple-macosx/release/BasiliskHub"
+  BIN="$ROOT/.build/BasiliskHub-universal"
+  lipo -create "$ARM_BIN" "$X86_BIN" -output "$BIN"
+else
+  echo "==> Universal cross-build unavailable on this toolchain; building native release..."
+  swift build -c release
+  BIN="$ROOT/.build/release/BasiliskHub"
+fi
 
-BIN="$ROOT/.build/release/BasiliskHub"
 if [[ ! -f "$BIN" ]]; then
   echo "ERROR: Binary not found at $BIN"
   exit 1
 fi
+
+echo "==> Binary architectures:"
+lipo -info "$BIN" || true
 
 echo "==> Generating minimalist app icon..."
 ICONSET="$ROOT/.build/BasiliskHub.iconset"
@@ -123,9 +134,9 @@ cat > "$APP_OUT/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>

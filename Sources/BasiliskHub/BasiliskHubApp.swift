@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: ContentView(store: store))
 
-        // Update menu bar title & icon reactively only when battery/connection/pref changes
+        // Update menu bar title & icon reactively only when battery/connection/device/pref changes
         Publishers.CombineLatest4(
             store.$connected,
             store.$batteryPercent,
@@ -44,6 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.updateStatusItemAppearance()
         }
         .store(in: &cancellables)
+
+        store.$deviceName
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusItemAppearance()
+            }
+            .store(in: &cancellables)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -68,6 +75,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .withSymbolConfiguration(config)
         img?.isTemplate = true
         button.image = img
+        button.toolTip = store.connected
+            ? "\(store.deviceName) — \(store.connectionBadgeText)"
+            : "BasiliskHub — Standard Mouse Mode"
 
         let label = store.menuBarBatteryTitle
         if label.isEmpty {

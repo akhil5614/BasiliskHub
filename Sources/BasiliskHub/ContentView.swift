@@ -69,21 +69,50 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Basilisk Ultimate")
-                    .font(.system(size: 13.5, weight: .semibold))
+                if store.availableDevices.count > 1 {
+                    Menu {
+                        ForEach(store.availableDevices) { dev in
+                            Button {
+                                store.selectDevice(pid: dev.id)
+                            } label: {
+                                let mark = (dev.id == store.productId) ? "✓ " : ""
+                                Text("\(mark)\(dev.name) (\(dev.connectionLabel))")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(store.displayHeaderTitle)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(store.displayHeaderTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(store.connected && !store.isSleepingOrUnavailable ? accent : .orange)
+                        .fill(headerStatusDotColor)
                         .frame(width: 6, height: 6)
                     Text(store.connectionBadgeText)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            if store.connected && store.batteryPercent >= 0 {
+            if store.connected && store.hasBattery && store.batteryPercent >= 0 {
                 HStack(spacing: 4) {
                     Image(systemName: batteryIconName)
                         .font(.system(size: 12, weight: .medium))
@@ -113,6 +142,11 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    private var headerStatusDotColor: Color {
+        if !store.connected { return .secondary.opacity(0.6) }
+        return store.isSleepingOrUnavailable ? .orange : accent
     }
 
     private var batteryIconName: String {
@@ -172,144 +206,152 @@ struct ContentView: View {
 
     private var sensorView: some View {
         VStack(spacing: 12) {
-            sectionCard(title: "Sensitivity (DPI)", trailing: "\(store.dpiX)\(store.linkXY ? "" : " × \(store.dpiY)")") {
-                VStack(spacing: 10) {
-                    Slider(
-                        value: Binding(
-                            get: { Double(store.dpiX) },
-                            set: { val in
-                                let snapped = Int((val / 50.0).rounded()) * 50
-                                store.dpiX = snapped
-                                if store.linkXY { store.dpiY = snapped }
-                                store.applyDPI()
-                            }
-                        ),
-                        in: 100...20000,
-                        step: 50
-                    )
-                    .tint(accent)
+            if !store.connected {
+                emptyStateCard(
+                    icon: "cable.connector.horizontal",
+                    title: "No Razer Mouse Detected",
+                    subtitle: "Connect any supported Razer mouse (USB or 2.4 GHz dongle) for hardware DPI, stages, and polling rate. Pointer tracking, scroll & button remapping below work with any mouse."
+                )
+            } else {
+                let dpiCeiling = Double(max(1000, store.maxDpi))
+                sectionCard(title: "Sensitivity (DPI)", trailing: "\(store.dpiX)\(store.linkXY ? "" : " × \(store.dpiY)")") {
+                    VStack(spacing: 10) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(min(store.dpiX, store.maxDpi)) },
+                                set: { val in
+                                    let snapped = Int((val / 50.0).rounded()) * 50
+                                    store.dpiX = snapped
+                                    if store.linkXY { store.dpiY = snapped }
+                                    store.applyDPI()
+                                }
+                            ),
+                            in: 100...dpiCeiling,
+                            step: 50
+                        )
+                        .tint(accent)
 
-                    if !store.linkXY {
+                        if !store.linkXY {
+                            HStack {
+                                Text("Y-Axis")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(min(store.dpiY, store.maxDpi)) },
+                                        set: { val in
+                                            store.dpiY = Int((val / 50.0).rounded()) * 50
+                                            store.applyDPI()
+                                        }
+                                    ),
+                                    in: 100...dpiCeiling,
+                                    step: 50
+                                )
+                                .tint(accent)
+                                Text("\(store.dpiY)")
+                                    .font(.system(size: 11, design: .rounded))
+                                    .monospacedDigit()
+                                    .frame(width: 44, alignment: .trailing)
+                            }
+                        }
+
                         HStack {
-                            Text("Y-Axis")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Slider(
-                                value: Binding(
-                                    get: { Double(store.dpiY) },
-                                    set: { val in
-                                        store.dpiY = Int((val / 50.0).rounded()) * 50
+                            Toggle("Link X / Y Axes", isOn: $store.linkXY)
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                                .font(.system(size: 11.5))
+                                .onChange(of: store.linkXY) { linked in
+                                    if linked {
+                                        store.dpiY = store.dpiX
                                         store.applyDPI()
                                     }
-                                ),
-                                in: 100...20000,
-                                step: 50
-                            )
-                            .tint(accent)
-                            Text("\(store.dpiY)")
-                                .font(.system(size: 11, design: .rounded))
-                                .monospacedDigit()
-                                .frame(width: 42, alignment: .trailing)
+                                }
+                            Spacer()
+                            if store.hasDpiStages {
+                                Button("Save to Stage \(store.activeStage + 1)") {
+                                    store.dpiStages[store.activeStage] = store.dpiX
+                                    store.saveDPIStagesToHardware()
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
                     }
+                }
 
-                    HStack {
-                        Toggle("Link X / Y Axes", isOn: $store.linkXY)
+                if store.hasDpiStages {
+                    sectionCard(title: "On-Board DPI Stages", trailing: "\(store.stageCount) stages") {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                ForEach(0..<store.stageCount, id: \.self) { idx in
+                                    let isSelected = (store.activeStage == idx)
+                                    Button {
+                                        store.selectDPIStage(idx)
+                                    } label: {
+                                        VStack(spacing: 2) {
+                                            Text("S\(idx + 1)")
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .foregroundStyle(isSelected ? accent : .secondary)
+                                            Text("\(store.dpiStages[idx])")
+                                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                                .monospacedDigit()
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(isSelected ? accent.opacity(0.16) : Color.primary.opacity(0.05))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(isSelected ? accent.opacity(0.6) : .clear, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            HStack {
+                                Text("Active stages")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Stepper("\(store.stageCount)", value: $store.stageCount, in: 1...5)
+                                    .controlSize(.small)
+                                    .onChange(of: store.stageCount) { newVal in
+                                        if store.activeStage >= newVal { store.activeStage = newVal - 1 }
+                                        store.saveDPIStagesToHardware()
+                                    }
+                            }
+
+                            Divider().opacity(0.35)
+
+                            Toggle("On-Screen HUD on Mouse DPI Button", isOn: Binding(
+                                get: { store.showDpiHudToast },
+                                set: { store.setShowDpiHudToast($0) }
+                            ))
                             .toggleStyle(.switch)
                             .controlSize(.mini)
                             .font(.system(size: 11.5))
-                            .onChange(of: store.linkXY) { linked in
-                                if linked {
-                                    store.dpiY = store.dpiX
-                                    store.applyDPI()
-                                }
-                            }
-                        Spacer()
-                        Button("Save to Stage \(store.activeStage + 1)") {
-                            store.dpiStages[store.activeStage] = store.dpiX
-                            store.saveDPIStagesToHardware()
                         }
-                        .font(.system(size: 11, weight: .medium))
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
-            }
 
-            sectionCard(title: "On-Board DPI Stages", trailing: "\(store.stageCount) stages") {
-                VStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        ForEach(0..<store.stageCount, id: \.self) { idx in
-                            let isSelected = (store.activeStage == idx)
-                            Button {
-                                store.selectDPIStage(idx)
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text("S\(idx + 1)")
-                                        .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(isSelected ? accent : .secondary)
-                                    Text("\(store.dpiStages[idx])")
-                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                        .monospacedDigit()
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(isSelected ? accent.opacity(0.16) : Color.primary.opacity(0.05))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(isSelected ? accent.opacity(0.6) : .clear, lineWidth: 1)
-                                )
+                sectionCard(title: "Polling Rate", trailing: "\(store.pollingRate) Hz") {
+                    let rates = store.supportedPollingRates
+                    if rates.count <= 3 {
+                        HStack(spacing: 6) {
+                            ForEach(rates, id: \.self) { hz in
+                                pollRatePill(hz)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-
-                    HStack {
-                        Text("Active stages")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Stepper("\(store.stageCount)", value: $store.stageCount, in: 1...5)
-                            .controlSize(.small)
-                            .onChange(of: store.stageCount) { newVal in
-                                if store.activeStage >= newVal { store.activeStage = newVal - 1 }
-                                store.saveDPIStagesToHardware()
+                    } else {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                            ForEach(rates, id: \.self) { hz in
+                                pollRatePill(hz)
                             }
-                    }
-
-                    Divider().opacity(0.35)
-
-                    Toggle("On-Screen HUD on Mouse DPI Button", isOn: Binding(
-                        get: { store.showDpiHudToast },
-                        set: { store.setShowDpiHudToast($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.system(size: 11.5))
-                }
-            }
-
-            sectionCard(title: "Polling Rate", trailing: "\(store.pollingRate) Hz") {
-                HStack(spacing: 6) {
-                    ForEach([125, 500, 1000], id: \.self) { hz in
-                        let active = (store.pollingRate == hz)
-                        Button {
-                            store.applyPollingRate(hz)
-                        } label: {
-                            Text("\(hz) Hz")
-                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
-                                )
-                                .foregroundStyle(active ? accent : .primary)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -341,149 +383,186 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 2. Lighting Tab (All 4 Zones + 8 Effects + Brightness)
+    private func pollRatePill(_ hz: Int) -> some View {
+        let active = (store.pollingRate == hz)
+        return Button {
+            store.applyPollingRate(hz)
+        } label: {
+            Text("\(hz) Hz")
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
+                )
+                .foregroundStyle(active ? accent : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 2. Lighting Tab (Dynamic Zones + Effects + Brightness)
 
     private var lightingView: some View {
         VStack(spacing: 12) {
-            sectionCard(title: "LED Zone") {
-                HStack(spacing: 5) {
-                    ForEach(LightingZone.allCases) { zone in
-                        let active = (store.selectedZone == zone)
-                        Button {
-                            store.selectedZone = zone
-                        } label: {
-                            Text(zone.label)
-                                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                        .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
-                                )
-                                .foregroundStyle(active ? accent : .primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            sectionCard(title: "Chroma Effect", trailing: store.lightingMode.label) {
-                VStack(spacing: 10) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(LightingMode.allCases) { mode in
-                            let active = (store.lightingMode == mode)
-                            Button {
-                                store.lightingMode = mode
-                                store.applyLighting()
-                            } label: {
-                                VStack(spacing: 4) {
-                                    Image(systemName: mode.icon)
-                                        .font(.system(size: 12))
-                                    Text(mode.label)
-                                        .font(.system(size: 10, weight: active ? .semibold : .regular))
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
-                                )
-                                .foregroundStyle(active ? accent : .primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    if store.lightingMode.needsColor1 {
-                        Divider().opacity(0.35)
-                        HStack(spacing: 10) {
-                            ColorPicker("Color", selection: $store.primaryColor, supportsOpacity: false)
-                                .font(.system(size: 11.5))
-                                .onChange(of: store.primaryColor) { _ in store.applyLighting() }
-
-                            if store.lightingMode.needsColor2 {
-                                ColorPicker("Second", selection: $store.secondaryColor, supportsOpacity: false)
-                                    .font(.system(size: 11.5))
-                                    .onChange(of: store.secondaryColor) { _ in store.applyLighting() }
-                            }
-                        }
-
-                        // Quick minimal color presets
-                        HStack(spacing: 8) {
-                            ForEach(colorPresets, id: \.0) { name, rgb in
+            if !store.connected {
+                emptyStateCard(
+                    icon: "sparkles",
+                    title: "Chroma Lighting Unavailable",
+                    subtitle: "Connect a Razer mouse with Chroma RGB to configure LED zones, effects, and brightness."
+                )
+            } else if !store.hasLighting {
+                emptyStateCard(
+                    icon: "lightbulb.slash",
+                    title: "No RGB Lighting",
+                    subtitle: "\(store.deviceName) does not have onboard Chroma LEDs — lighter weight, longer battery life."
+                )
+            } else {
+                let zones = store.supportedLedZones
+                if zones.count > 1 {
+                    sectionCard(title: "LED Zone") {
+                        HStack(spacing: 5) {
+                            ForEach(zones) { zone in
+                                let active = (store.selectedZone == zone)
                                 Button {
-                                    store.primaryColor = rgb.swiftUIColor
-                                    store.applyLighting()
+                                    store.selectedZone = zone
                                 } label: {
-                                    Circle()
-                                        .fill(rgb.swiftUIColor)
-                                        .frame(width: 18, height: 18)
-                                        .overlay(Circle().stroke(Color.primary.opacity(0.18), lineWidth: 1))
+                                    Text(zone.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
+                                        )
+                                        .foregroundStyle(active ? accent : .primary)
                                 }
                                 .buttonStyle(.plain)
-                                .help(name)
                             }
-                            Spacer()
-                        }
-                    }
-
-                    if store.lightingMode == .reactive {
-                        HStack {
-                            Text("Fade Speed")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("", selection: $store.reactiveSpeed) {
-                                Text("Fast").tag(1)
-                                Text("Medium").tag(2)
-                                Text("Slow").tag(3)
-                                Text("Long").tag(4)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 210)
-                            .onChange(of: store.reactiveSpeed) { _ in store.applyLighting() }
-                        }
-                    }
-
-                    if store.lightingMode == .wave {
-                        HStack {
-                            Text("Wave Direction")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("", selection: $store.waveDirection) {
-                                Text("Forward").tag(1)
-                                Text("Reverse").tag(2)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 160)
-                            .onChange(of: store.waveDirection) { _ in store.applyLighting() }
                         }
                     }
                 }
-            }
 
-            sectionCard(title: "Brightness", trailing: "\(store.brightness)%") {
-                HStack(spacing: 8) {
-                    Image(systemName: "sun.min")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Slider(
-                        value: Binding(
-                            get: { Double(store.brightness) },
-                            set: { val in
-                                store.brightness = Int(val.rounded())
-                                store.applyBrightness()
+                let effectTrailing = zones.count == 1 ? "\(zones[0].label) · \(store.lightingMode.label)" : store.lightingMode.label
+                sectionCard(title: "Chroma Effect", trailing: effectTrailing) {
+                    VStack(spacing: 10) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                            ForEach(store.supportedLightingModes) { mode in
+                                let active = (store.lightingMode == mode)
+                                Button {
+                                    store.lightingMode = mode
+                                    store.applyLighting()
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: mode.icon)
+                                            .font(.system(size: 12))
+                                        Text(mode.label)
+                                            .font(.system(size: 10, weight: active ? .semibold : .regular))
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(active ? accent.opacity(0.18) : Color.primary.opacity(0.05))
+                                    )
+                                    .foregroundStyle(active ? accent : .primary)
+                                }
+                                .buttonStyle(.plain)
                             }
-                        ),
-                        in: 0...100,
-                        step: 5
-                    )
-                    .tint(accent)
-                    Image(systemName: "sun.max")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        }
+
+                        if store.lightingMode.needsColor1 {
+                            Divider().opacity(0.35)
+                            HStack(spacing: 10) {
+                                ColorPicker("Color", selection: $store.primaryColor, supportsOpacity: false)
+                                    .font(.system(size: 11.5))
+                                    .onChange(of: store.primaryColor) { _ in store.applyLighting() }
+
+                                if store.lightingMode.needsColor2 {
+                                    ColorPicker("Second", selection: $store.secondaryColor, supportsOpacity: false)
+                                        .font(.system(size: 11.5))
+                                        .onChange(of: store.secondaryColor) { _ in store.applyLighting() }
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                ForEach(colorPresets, id: \.0) { name, rgb in
+                                    Button {
+                                        store.primaryColor = rgb.swiftUIColor
+                                        store.applyLighting()
+                                    } label: {
+                                        Circle()
+                                            .fill(rgb.swiftUIColor)
+                                            .frame(width: 18, height: 18)
+                                            .overlay(Circle().stroke(Color.primary.opacity(0.18), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(name)
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        if store.lightingMode == .reactive {
+                            HStack {
+                                Text("Fade Speed")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Picker("", selection: $store.reactiveSpeed) {
+                                    Text("Fast").tag(1)
+                                    Text("Medium").tag(2)
+                                    Text("Slow").tag(3)
+                                    Text("Long").tag(4)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 210)
+                                .onChange(of: store.reactiveSpeed) { _ in store.applyLighting() }
+                            }
+                        }
+
+                        if store.lightingMode == .wave {
+                            HStack {
+                                Text("Wave Direction")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Picker("", selection: $store.waveDirection) {
+                                    Text("Forward").tag(1)
+                                    Text("Reverse").tag(2)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 160)
+                                .onChange(of: store.waveDirection) { _ in store.applyLighting() }
+                            }
+                        }
+                    }
+                }
+
+                sectionCard(title: "Brightness", trailing: "\(store.brightness)%") {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sun.min")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Slider(
+                            value: Binding(
+                                get: { Double(store.brightness) },
+                                set: { val in
+                                    store.brightness = Int(val.rounded())
+                                    store.applyBrightness()
+                                }
+                            ),
+                            in: 0...100,
+                            step: 5
+                        )
+                        .tint(accent)
+                        Image(systemName: "sun.max")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -501,7 +580,7 @@ struct ContentView: View {
         ]
     }
 
-    // MARK: - 3. Feel Tab (Scroll & Button Remapping)
+    // MARK: - 3. Feel Tab (Scroll & Button Remapping — Works on Any Mouse)
 
     private var feelView: some View {
         VStack(spacing: 12) {
@@ -601,58 +680,74 @@ struct ContentView: View {
 
     private var powerView: some View {
         VStack(spacing: 12) {
-            sectionCard(title: "Wireless Power Saving") {
-                VStack(spacing: 10) {
-                    HStack {
-                        Text("Auto-Sleep After")
-                            .font(.system(size: 11.5))
-                        Spacer()
-                        Text("\(store.idleMinutes) min")
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(store.idleMinutes) },
-                            set: { val in
-                                store.idleMinutes = Int(val.rounded())
-                                store.applyIdleTime()
+            if store.connected && store.hasPowerControls {
+                sectionCard(title: "Wireless Power Saving") {
+                    VStack(spacing: 10) {
+                        if store.hasIdleTime {
+                            HStack {
+                                Text("Auto-Sleep After")
+                                    .font(.system(size: 11.5))
+                                Spacer()
+                                Text("\(store.idleMinutes) min")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
                             }
-                        ),
-                        in: 1...15,
-                        step: 1
-                    )
-                    .tint(accent)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(store.idleMinutes) },
+                                    set: { val in
+                                        store.idleMinutes = Int(val.rounded())
+                                        store.applyIdleTime()
+                                    }
+                                ),
+                                in: 1...15,
+                                step: 1
+                            )
+                            .tint(accent)
+                        }
 
-                    Divider().opacity(0.35)
+                        if store.hasIdleTime && store.hasLowBatteryThreshold {
+                            Divider().opacity(0.35)
+                        }
 
-                    HStack {
-                        Text("Low-Power Mode At")
-                            .font(.system(size: 11.5))
-                        Spacer()
-                        Text("\(store.lowBatteryThreshold)%")
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(store.lowBatteryThreshold) },
-                            set: { val in
-                                store.lowBatteryThreshold = Int(val.rounded())
-                                store.applyLowBatteryThreshold()
+                        if store.hasLowBatteryThreshold {
+                            HStack {
+                                Text("Low-Power Mode At")
+                                    .font(.system(size: 11.5))
+                                Spacer()
+                                Text("\(store.lowBatteryThreshold)%")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
                             }
-                        ),
-                        in: 5...25,
-                        step: 5
-                    )
-                    .tint(accent)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(store.lowBatteryThreshold) },
+                                    set: { val in
+                                        store.lowBatteryThreshold = Int(val.rounded())
+                                        store.applyLowBatteryThreshold()
+                                    }
+                                ),
+                                in: 5...25,
+                                step: 5
+                            )
+                            .tint(accent)
+                        }
 
-                    Toggle("Auto-Turn Off RGB on Low Battery", isOn: $store.autoDimOnLowBattery)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11.5))
-                        .onChange(of: store.autoDimOnLowBattery) { _ in store.savePreferences() }
+                        if store.hasLighting {
+                            Toggle("Auto-Turn Off RGB on Low Battery", isOn: $store.autoDimOnLowBattery)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(.system(size: 11.5))
+                                .onChange(of: store.autoDimOnLowBattery) { _ in store.savePreferences() }
+                        }
+                    }
                 }
+            } else if store.connected {
+                emptyStateCard(
+                    icon: "bolt.horizontal.fill",
+                    title: "Wired USB Mouse",
+                    subtitle: "\(store.deviceName) is bus-powered over USB, so wireless sleep and battery alerts aren't needed."
+                )
             }
 
             sectionCard(title: "App Preferences") {
@@ -673,17 +768,26 @@ struct ContentView: View {
 
                     Divider().opacity(0.35)
 
-                    HStack {
-                        Text("Mouse Firmware")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(store.firmwareVersion)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    infoRow("Firmware", value: store.firmwareVersion)
+                    if store.connected {
+                        infoRow("USB ID", value: store.formattedUsbId)
+                        infoRow("Sensor Ceiling", value: "\(store.maxDpi) DPI · \(store.maxPollRate) Hz")
                     }
+                    infoRow("Supported Catalog", value: "\(store.catalogModelCount)+ Razer PIDs")
                 }
             }
+        }
+    }
+
+    private func infoRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -697,7 +801,7 @@ struct ContentView: View {
                     .foregroundStyle(accent)
                     .transition(.opacity)
             } else {
-                Text("BasiliskHub · Native IOKit")
+                Text("BasiliskHub · Universal IOKit")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -714,7 +818,34 @@ struct ContentView: View {
         .padding(.vertical, 8)
     }
 
-    // MARK: - Reusable Minimal Card
+    // MARK: - Reusable Minimal Cards
+
+    private func emptyStateCard(icon: String, title: String, subtitle: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
+        )
+    }
 
     private func sectionCard<Content: View>(
         title: String,
